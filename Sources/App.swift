@@ -186,7 +186,9 @@ struct HUDView: View {
     // Must sit at the exact centre of the screen: that is where shots go.
     private var crosshair: some View {
         ZStack {
-            Circle().fill(game.onTarget ? Color.red : accent).frame(width: 5, height: 5)
+            if !(game.aiming && Models.hasRedDot(game.weapon.id)) {
+                Circle().fill(game.onTarget ? Color.red : accent).frame(width: 5, height: 5)
+            }
             if !game.aiming {
                 Circle().stroke(game.onTarget ? Color.red : Color.white.opacity(0.7), lineWidth: 1.5)
                     .frame(width: 28, height: 28)
@@ -232,7 +234,11 @@ struct HUDView: View {
         VStack(alignment: .trailing, spacing: 12) {
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
-                Text(game.weapon.name).font(.caption.bold())
+                HStack(spacing: 8) {
+                    ForEach(Weapon.all, id: \.id) { weapon in
+                        WeaponSlot(name: weapon.name, active: weapon.id == game.selected) { game.select(weapon.id) }
+                    }
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("\(game.magazine)").font(.title2.bold().monospacedDigit())
                     Text("/\(game.reserve)").font(.subheadline.monospacedDigit()).opacity(0.7)
@@ -240,7 +246,6 @@ struct HUDView: View {
                 Bar(fraction: ammoFraction, color: ammoFraction > 0.25 ? accent : .red).frame(width: 90, height: 6)
             }
             HStack(alignment: .bottom, spacing: 12) {
-                RoundButton(icon: "arrow.triangle.2.circlepath", size: 48) { game.nextWeapon() }
                 RoundButton(icon: "arrow.clockwise", size: 48) { game.reload() }
                 CircleLabel(text: "BẮN", size: 92, active: false)
                     .overlay(TouchPad { game.trigger($0) })
@@ -297,6 +302,21 @@ struct CircleLabel: View {
             .frame(width: size, height: size)
             .background(Circle().fill(active ? accent.opacity(0.45) : Color.black.opacity(0.3)))
             .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 2))
+    }
+}
+
+struct WeaponSlot: View {
+    let name: String
+    let active: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(name).font(.system(size: 13, weight: .bold)).foregroundColor(active ? .black : .white)
+                .frame(width: 78, height: 40)
+                .background(RoundedRectangle(cornerRadius: 10).fill(active ? accent : Color.black.opacity(0.35)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.6), lineWidth: 1.5))
+        }
+        .animation(.easeOut(duration: 0.15), value: active)
     }
 }
 

@@ -6,24 +6,44 @@ import simd
 struct Weapon: Equatable {
     let id: Int
     let name: String
-    let damage: Int          // per pellet
+    let damage: Int
     let interval: Double     // seconds between shots
     let magazine: Int
     let reserve: Int
     let reloadTime: Double
-    let pellets: Int
     let spread: Float        // radians, hip fire
     let zoom: Double
     let automatic: Bool
 
     static let all: [Weapon] = [
-        Weapon(id: 0, name: "PULSE-7", damage: 12, interval: 0.11, magazine: 30, reserve: 90,
-               reloadTime: 1.6, pellets: 1, spread: 0.018, zoom: 1.5, automatic: true),
-        Weapon(id: 1, name: "NOVA", damage: 9, interval: 0.75, magazine: 6, reserve: 24,
-               reloadTime: 2.2, pellets: 8, spread: 0.07, zoom: 1.2, automatic: false),
-        Weapon(id: 2, name: "LANCE", damage: 70, interval: 1.1, magazine: 5, reserve: 15,
-               reloadTime: 2.4, pellets: 1, spread: 0.03, zoom: 2.6, automatic: false)
+        Weapon(id: 0, name: "SCAR-L", damage: 12, interval: 0.11, magazine: 30, reserve: 90,
+               reloadTime: 2.0, spread: 0.018, zoom: 1.5, automatic: true),
+        Weapon(id: 1, name: "GLOCK", damage: 20, interval: 0.16, magazine: 17, reserve: 51,
+               reloadTime: 1.5, spread: 0.022, zoom: 1.3, automatic: false)
     ]
+}
+
+/// Gun animation curves. Progress runs 0...1; so do the results.
+enum Motion {
+    static let swapDuration = 0.55
+
+    struct Reload: Equatable { var tilt: Float; var drop: Float; var slide: Float }
+
+    static func smooth(_ x: Float) -> Float {
+        let t = min(1, max(0, x))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Tilt the gun, drop the empty magazine, push in a new one, then rack the slide.
+    static func reload(_ p: Float) -> Reload {
+        let tilt = smooth(p / 0.14) * (1 - smooth((p - 0.86) / 0.14))
+        let drop = p < 0.41 ? smooth((p - 0.10) / 0.26) : 1 - smooth((p - 0.46) / 0.22)
+        let slide = smooth((p - 0.72) / 0.08) * (1 - smooth((p - 0.82) / 0.04))
+        return Reload(tilt: tilt, drop: drop, slide: slide)
+    }
+
+    /// How far the gun is lowered: out of view at the halfway point, where the models are exchanged.
+    static func lowered(_ p: Float) -> Float { p < 0.5 ? smooth(p * 2) : smooth((1 - p) * 2) }
 }
 
 enum NetMessage: Codable {

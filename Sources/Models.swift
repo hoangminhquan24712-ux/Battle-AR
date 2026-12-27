@@ -1,12 +1,11 @@
 import SceneKit
 import UIKit
 
-/// Every 3D object is built from primitives in code.
+/// Guns and the drone come from Blender (Art/*.py); the rest is built from primitives.
 enum Models {
     static let accents: [UIColor] = [
         UIColor(red: 0.1, green: 0.95, blue: 0.85, alpha: 1),
-        UIColor(red: 1.0, green: 0.55, blue: 0.1, alpha: 1),
-        UIColor(red: 0.7, green: 0.35, blue: 1.0, alpha: 1)
+        UIColor(red: 1.0, green: 0.85, blue: 0.35, alpha: 1)
     ]
 
     static func metal(_ white: CGFloat) -> SCNMaterial {
@@ -34,98 +33,149 @@ enum Models {
         return n
     }
 
-    /// Cylinder lying along the barrel axis (z).
-    private static func rod(_ r: CGFloat, _ l: CGFloat, _ m: SCNMaterial,
-                            _ x: Float, _ y: Float, _ z: Float) -> SCNNode {
-        let g = SCNCylinder(radius: r, height: l)
-        g.materials = [m]
+    /// Loads a bundled model and sizes it to `length` metres front to back, which also cancels
+    /// any unit conversion done by the importer.
+    private static func load(_ name: String, length: Float) -> SCNNode? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "usdz"),
+              let scene = try? SCNScene(url: url) else { return nil }
+        let model = SCNNode()
+        scene.rootNode.childNodes.forEach { model.addChildNode($0) }
+        let (low, high) = model.boundingBox
+        guard high.z > low.z else { return nil }
+        let scale = length / (high.z - low.z)
+        model.scale = SCNVector3(scale, scale, scale)
+        return model
+    }
+
+    /// Real guns are modelled at real size (Art/*.py). Shrinking one and its distance to the
+    /// eye together looks identical, and keeps the barrel from poking into nearby people.
+    private static let gunScale: Float = 0.6
+    private static let rifleLength: Float = 0.892
+
+    private static let rifle: SCNNode? = {
+        guard let model = load("scar_l", length: rifleLength * gunScale) else { return nil }
+        // The sight's dot must stay bright red whatever the room lighting is.
+        model.enumerateHierarchy { node, _ in
+            for material in node.geometry?.materials ?? [] where material.name?.contains("RedDot") == true {
+                material.lightingModel = .constant
+                material.diffuse.contents = UIColor.red
+            }
+        }
+        return model
+    }()
+
+    private static let pistol = load("glock", length: 0.2032 * gunScale)
+
+    /// A gun in the player's hands. Points along -z; `slide` and `magazine` move for the animations.
+    final class Gun {
+        let root = SCNNode()
+        let muzzle = SCNNode()
+        let port = SCNNode()          // where empty cases fly out
+        let hip: SIMD3<Float>
+        let sights: SIMD3<Float>
+        let shellLength: CGFloat
+        private let slide: Part?
+        private let magazine: Part?
+
+        /// A moving piece of the model and its full travel, in the coordinates of its own parent.
+        private struct Part {
+            let node: SCNNode
+            let rest: SIMD3<Float>
+            let travel: SIMD3<Float>
+            func move(_ amount: Float) { node.simdPosition = rest + travel * amount }
+        }
+
+        init(_ weapon: Int) {
+            let isRifle = weapon == 0
+            let scale = Models.gunScale
+            hip = (isRifle ? SIMD3<Float>(0.155, -0.165, -0.5) : SIMD3(0.10, -0.085, -0.42)) * scale
+            sights = (isRifle ? SIMD3<Float>(0, -0.088, -0.42) : SIMD3(0, -0.0132, -0.42)) * scale
+            muzzle.simdPosition = SIMD3<Float>(0, 0, isRifle ? -0.54 : -0.097) * scale
+            port.simdPosition = (isRifle ? SIMD3<Float>(0.026, 0, -0.027) : SIMD3(0.012, 0.006, 0.002)) * scale
+            shellLength = CGFloat((isRifle ? 0.045 : 0.019) * scale)
+            root.addChildNode(muzzle)
+            root.addChildNode(port)
+            let base = root
+            if let model = (isRifle ? Models.rifle : Models.pistol)?.clone() { base.addChildNode(model) }
+
+            func part(_ name: String, _ travel: SIMD3<Float>) -> Part? {
+                // Depth-first search meets the outer node first, which is the one holding the part's meshes.
+                guard let node = base.childNode(withName: name, recursively: true), let parent = node.parent else { return nil }
+                return Part(node: node, rest: node.simdPosition, travel: parent.simdConvertVector(travel * scale, from: base))
+            }
+            slide = part("Part_Slide", [0, 0, isRifle ? 0.070 : 0.032])
+            magazine = part("Part_Magazine", isRifle ? [0, -0.26, -0.02] : [0, -0.224, 0.052])
+        }
+
+        func animate(slide slideAmount: Float, drop: Float) {
+            slide?.move(slideAmount)
+            magazine?.move(drop)
+            magazine?.node.isHidden = drop > 0.97   // the old one is gone, the new one not yet in hand
+        }
+    }
+
+    /// Brass case thrown to the right of the gun.
+    static func shell(at start: SIMD3<Float>, velocity: SIMD3<Float>, length: CGFloat) -> SCNNode {
+        let g = SCNCylinder(radius: length * 0.13, height: length)
+        g.radialSegmentCount = 10
+        g.materials = [brass]
         let n = SCNNode(geometry: g)
-        n.eulerAngles.x = .pi / 2
-        n.position = SCNVector3(x, y, z)
+        n.simdPosition = start
+        let fall = SCNAction.customAction(duration: 0.7) { node, time in
+            let t = Float(time)
+            node.simdPosition = start + velocity * t + SIMD3(0, -4.9, 0) * t * t
+        }
+        let spin = SCNAction.rotateBy(x: 9, y: 3, z: 14, duration: 0.7)
+        n.runAction(.sequence([.group([fall, spin]), .removeFromParentNode()]))
         return n
     }
 
-    /// Height of the sight line above the gun's origin.
-    static let sightHeight: Float = 0.052
+    private static let brass: SCNMaterial = {
+        let m = metal(1)
+        m.diffuse.contents = UIColor(red: 0.85, green: 0.62, blue: 0.25, alpha: 1)
+        return m
+    }()
 
-    /// Gun pointing along -z. Has a child named "muzzle".
-    static func gun(_ weapon: Int) -> SCNNode {
-        let root = SCNNode()
-        let dark = metal(0.12)
-        let mid = metal(0.38)
-        let light = glow(accents[weapon])
-        func add(_ n: SCNNode) { root.addChildNode(n) }
+    /// The rifle's model carries its own dot, so the HUD must not draw a second one over it.
+    static func hasRedDot(_ weapon: Int) -> Bool { weapon == 0 && rifle != nil }
 
-        add(box(0.036, 0.048, 0.17, mid, 0, 0, 0))
-        let grip = box(0.026, 0.075, 0.034, dark, 0, -0.055, 0.05)
-        grip.eulerAngles.x = 0.3
-        add(grip)
-
-        var tip: Float = -0.3
-        switch weapon {
-        case 0:
-            add(box(0.03, 0.034, 0.13, dark, 0, 0.002, -0.14))
-            add(rod(0.007, 0.1, mid, 0, 0.004, -0.24))
-            add(box(0.022, 0.07, 0.036, dark, 0, -0.05, -0.04))
-            add(box(0.038, 0.005, 0.11, light, 0, 0.008, -0.02))
-            tip = -0.29
-        case 1:
-            add(rod(0.013, 0.2, dark, -0.014, 0.006, -0.17))
-            add(rod(0.013, 0.2, dark, 0.014, 0.006, -0.17))
-            add(box(0.046, 0.03, 0.075, mid, 0, -0.02, -0.16))
-            for i in 0..<3 { add(box(0.04, 0.03, 0.006, light, 0, 0.004, 0.03 - Float(i) * 0.02)) }
-            tip = -0.27
-        default:
-            add(rod(0.009, 0.32, dark, 0, 0.006, -0.24))
-            for i in 0..<4 {
-                let coil = SCNTorus(ringRadius: 0.017, pipeRadius: 0.0035)
-                coil.materials = [light]
-                let n = SCNNode(geometry: coil)
-                n.eulerAngles.x = .pi / 2
-                n.position = SCNVector3(0, 0.006, -0.16 - Float(i) * 0.055)
-                add(n)
-            }
-            tip = -0.41
+    private static let quadcopter: SCNNode? = {
+        guard let model = load("drone", length: 0.56) else { return nil }
+        // See-through blades: unlit, visible from below, and never hiding what is behind them.
+        func blade(_ color: UIColor, _ alpha: CGFloat) -> SCNMaterial {
+            let m = glow(color)
+            m.transparency = alpha
+            m.isDoubleSided = true
+            m.writesToDepthBuffer = false
+            return m
         }
+        let red = blade(UIColor(red: 0.95, green: 0.3, blue: 0.25, alpha: 1), 0.55)
+        let blue = blade(UIColor(red: 0.7, green: 0.92, blue: 1, alpha: 1), 0.4)
+        model.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            geometry.materials = geometry.materials.map {
+                if $0.name?.contains("BladeRed") == true { return red }
+                if $0.name?.contains("BladeBlue") == true { return blue }
+                return $0
+            }
+        }
+        return model
+    }()
 
-        // Open ring sight; the HUD draws the dot in its centre.
-        add(box(0.012, 0.018, 0.02, dark, 0, 0.03, -0.02))
-        let ring = SCNTorus(ringRadius: 0.0165, pipeRadius: 0.0022)
-        ring.materials = [dark]
-        let ringNode = SCNNode(geometry: ring)
-        ringNode.eulerAngles.x = .pi / 2
-        ringNode.position = SCNVector3(0, sightHeight, -0.02)
-        add(ringNode)
-
-        let muzzle = SCNNode()
-        muzzle.name = "muzzle"
-        muzzle.position = SCNVector3(0, 0.005, tip)
-        add(muzzle)
-        return root
-    }
-
-    /// Hovering enemy; its eye looks along -z.
+    /// Hovering enemy; its cameras look along -z.
     static func drone() -> SCNNode {
         let root = SCNNode()
-        let core = SCNSphere(radius: 0.1)
-        core.materials = [metal(0.18)]
-        root.addChildNode(SCNNode(geometry: core))
-
-        let ring = SCNTorus(ringRadius: 0.17, pipeRadius: 0.014)
-        ring.materials = [metal(0.5)]
-        let ringNode = SCNNode(geometry: ring)
-        ringNode.eulerAngles.z = 0.25
-        ringNode.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 3)))
-        root.addChildNode(ringNode)
-
-        let eye = SCNSphere(radius: 0.04)
-        eye.materials = [glow(UIColor(red: 1, green: 0.15, blue: 0.25, alpha: 1))]
-        let eyeNode = SCNNode(geometry: eye)
-        eyeNode.position.z = -0.08
-        root.addChildNode(eyeNode)
-
-        for x: Float in [-0.13, 0.13] {
-            root.addChildNode(box(0.03, 0.12, 0.05, metal(0.3), x, 0, 0.02))
+        guard let model = quadcopter?.clone() else { return root }
+        root.addChildNode(model)
+        var direction: CGFloat = 1
+        model.enumerateHierarchy { node, _ in
+            // The importer may wrap each rotor in a parent of the same name: spin only the outer one.
+            guard node.name?.hasPrefix("Rotor_") == true,
+                  node.parent?.name?.hasPrefix("Rotor_") != true else { return }
+            let axis = (node.parent ?? model).simdConvertVector([0, 1, 0], from: model)
+            node.runAction(.repeatForever(.rotate(by: direction * .pi * 2, around: SCNVector3(axis.x, axis.y, axis.z),
+                                                  duration: 0.22)))
+            direction = -direction
         }
         return root
     }

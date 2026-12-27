@@ -35,6 +35,7 @@ final class Game: NSObject, ObservableObject {
     @Published private(set) var paused = false
     @Published private(set) var health = Rules.maxHealth
     @Published private(set) var weapon = Weapon.all[0]
+    @Published private(set) var selected = 0     // changes at once on a tap; `weapon` follows mid-animation
     @Published private(set) var magazine = Weapon.all[0].magazine
     @Published private(set) var reserve = Weapon.all[0].reserve
     @Published private(set) var reloading = false
@@ -66,8 +67,12 @@ final class Game: NSObject, ObservableObject {
     private var peerIDs: [MCPeerID: String] = [:]
     private var bodies: [UUID: simd_float4x4] = [:]   // AR session id -> phone transform
     private var ammo: [Int: (Int, Int)] = [:]
-    private var gun = SCNNode()
+    private var gun = Models.Gun(0)
     private var recoil: Float = 0
+    private var slideKick: Float = 0
+    private var swapping = false
+    private var swapStart = 0.0
+    private var reloadClicks = 0
     private var aimBlend: Float = 0
     private var triggerHeld = false
     private var triggerSpent = false
@@ -195,7 +200,7 @@ final class Game: NSObject, ObservableObject {
         nextCrateAt = clock + 6
         protectedUntil = clock + 3
         nextShot = 0
-        equip(Weapon.all[0], force: true)
+        equip(Weapon.all[0], fresh: true)
         phase = .playing
         say(solo ? "Drone sắp tới. Di chuyển để né đạn!" : "Trận đấu bắt đầu!")
     }
@@ -207,7 +212,8 @@ final class Game: NSObject, ObservableObject {
         drones = []
         bolts = []
         crates = []
-        gun.removeFromParentNode()
+        gun.root.removeFromParentNode()
+        swapping = false
         triggerHeld = false
         reloading = false
         onTarget = false
@@ -229,24 +235,37 @@ final class Game: NSObject, ObservableObject {
 
     func toggleAim() { if alive { aiming.toggle() } }
 
-    func nextWeapon() { equip(Weapon.all[(weapon.id + 1) % Weapon.all.count], force: false) }
+    func select(_ id: Int) {
+        guard phase == .playing, alive, !swapping, id != weapon.id, Weapon.all.indices.contains(id) else { return }
+        selected = id
+        swapping = true
+        swapStart = clock
+        reloading = false
+        aiming = false
+        sound.play(.reload)
+    }
 
-    private func equip(_ new: Weapon, force: Bool) {
-        if !force { ammo[weapon.id] = (magazine, reserve) }
+    /// Puts a gun in hand at once. `select` calls this halfway through its animation.
+    private func equip(_ new: Weapon, fresh: Bool = false) {
+        if !fresh { ammo[weapon.id] = (magazine, reserve) }
         weapon = new
+        selected = new.id
         (magazine, reserve) = ammo[new.id] ?? (new.magazine, new.reserve)
         reloading = false
         nextShot = max(nextShot, clock + 0.3)
-        gun.removeFromParentNode()
-        gun = Models.gun(new.id)
-        recoil = 1
-        view.pointOfView?.addChildNode(gun)
+        gun.root.removeFromParentNode()
+        gun = Models.Gun(new.id)
+        recoil = 0
+        slideKick = 0
+        view.pointOfView?.addChildNode(gun.root)
     }
 
     func reload() {
-        guard phase == .playing, alive, !reloading, magazine < weapon.magazine else { return }
+        guard phase == .playing, alive, !reloading, !swapping, magazine < weapon.magazine else { return }
         guard reserve > 0 else { say("Hết đạn: hãy đi tới thùng tiếp tế"); return }
         reloading = true
+        reloadClicks = 0
+        aiming = false
         reloadDone = clock + weapon.reloadTime
         sound.play(.reload)
     }
@@ -274,7 +293,7 @@ final class Game: NSObject, ObservableObject {
 
         let camera = frame.camera.transform
         let eye = camera.position
-        if gun.parent == nil { view.pointOfView?.addChildNode(gun) }
+        if gun.root.parent == nil { view.pointOfView?.addChildNode(gun.root) }
 
         if !solo {
             detectPeople(frame)
@@ -303,31 +322,57 @@ final class Game: NSObject, ObservableObject {
             health = Rules.maxHealth
             protectedUntil = clock + Rules.spawnProtection
             ammo = [:]
-            equip(weapon, force: true)
+            swapping = false
+            equip(weapon, fresh: true)
             network.send(.respawned)
         }
     }
 
     private func updateWeapon(_ camera: simd_float4x4, dt: Float) {
         recoil = max(0, recoil - dt * 7)
+        slideKick = max(0, slideKick - dt * 14)
         aimBlend += ((aiming ? 1 : 0) - aimBlend) * min(1, dt * 14)
-        let hip = SIMD3<Float>(0.085, -0.085, -0.3)
-        let sights = SIMD3<Float>(0, -Models.sightHeight, -0.26)
-        var position = hip + (sights - hip) * aimBlend
-        position.z += recoil * 0.025
-        if reloading { position.y -= 0.05 }
-        gun.simdPosition = position
-        gun.simdEulerAngles = [recoil * 0.05 * (1 - aimBlend) - (reloading ? 0.5 : 0), 0.05 * (1 - aimBlend), 0]
-        gun.isHidden = !alive
 
-        if reloading, clock >= reloadDone {
-            let moved = min(weapon.magazine - magazine, reserve)
-            magazine += moved
-            reserve -= moved
-            reloading = false
-            sound.play(.reload)
+        // Switching: lower the old gun, exchange the models out of view, raise the new one.
+        var lowered: Float = 0
+        if swapping {
+            let progress = Float((clock - swapStart) / Motion.swapDuration)
+            if progress >= 0.5, weapon.id != selected { equip(Weapon.all[selected]) }
+            if progress >= 1 { swapping = false }
+            lowered = Motion.lowered(min(1, progress))
         }
-        guard triggerHeld, alive, !reloading, !paused, clock >= nextShot,
+
+        var motion = Motion.Reload(tilt: 0, drop: 0, slide: 0)
+        if reloading {
+            let progress = Float(1 - (reloadDone - clock) / weapon.reloadTime)
+            motion = Motion.reload(progress)
+            if progress >= 0.66, reloadClicks == 0 { reloadClicks = 1; sound.play(.reload) }
+            if progress >= 0.82, reloadClicks == 1 { reloadClicks = 2; sound.play(.reload) }
+            if clock >= reloadDone {
+                let moved = min(weapon.magazine - magazine, reserve)
+                magazine += moved
+                reserve -= moved
+                reloading = false
+            }
+        }
+        // The pistol's slide stays open on an empty magazine until it is released near the end of a reload.
+        let released = reloading && clock > reloadDone - weapon.reloadTime * 0.18
+        let lockedOpen = weapon.id == 1 && magazine == 0 && !released
+        gun.animate(slide: max(slideKick, motion.slide, lockedOpen ? 1 : 0), drop: motion.drop)
+
+        let hold = 1 - aimBlend
+        var position = gun.hip + (gun.sights - gun.hip) * aimBlend
+        position.y += Float(sin(clock * 1.7)) * 0.0012 * hold          // breathing
+        position.z += recoil * 0.022
+        position += SIMD3<Float>(-0.035, 0.035, -0.02) * motion.tilt    // bring the magazine well into view
+        position.y -= 0.17 * lowered
+        gun.root.simdPosition = position
+        let pitch = recoil * 0.06 * hold + 0.22 * motion.tilt - 0.9 * lowered
+        let yaw = 0.05 * hold + 0.25 * motion.tilt
+        gun.root.simdEulerAngles = SIMD3<Float>(pitch, yaw, -0.45 * motion.tilt + 0.3 * lowered)
+        gun.root.isHidden = !alive
+
+        guard triggerHeld, alive, !reloading, !swapping, !paused, clock >= nextShot,
               weapon.automatic || !triggerSpent else { return }
         if magazine == 0 {
             if !triggerSpent { sound.play(.empty) }
@@ -343,33 +388,31 @@ final class Game: NSObject, ObservableObject {
     private func shoot(_ camera: simd_float4x4) {
         magazine -= 1
         recoil = 1
+        slideKick = 1
         haptic.impactOccurred()
-        sound.play([.pulse, .nova, .lance][weapon.id])
+        sound.play(weapon.id == 0 ? .rifle : .pistol)
         if !solo { network.send(.fire(weapon: weapon.id)) }
 
         let origin = camera.position
         let color = Models.accents[weapon.id]
-        let muzzle = gun.childNode(withName: "muzzle", recursively: false)?.simdWorldPosition ?? origin
+        let muzzle = gun.muzzle.simdWorldPosition
         add(Models.burst(at: muzzle, color: color, count: 3, size: 0.005, reach: 0.03))
 
+        let toss = camera.right * Float.random(in: 0.7...1.0) + camera.up * Float.random(in: 0.6...0.9)
+        add(Models.shell(at: gun.port.simdWorldPosition, velocity: toss, length: gun.shellLength))
+
         let spread = weapon.spread * (aiming ? 0.15 : 1)
-        var damage: [String: Int] = [:]
-        for _ in 0..<weapon.pellets {
-            let dx = Float.random(in: -spread...spread)
-            let dy = Float.random(in: -spread...spread)
-            let dir = normalize(camera.forward + camera.right * dx + camera.up * dy)
-            let target = findTarget(origin: origin, dir: dir)
-            let reach = target?.distance ?? wallDistance(origin, dir) ?? 12
-            let end = origin + dir * reach
-            add(Models.tracer(from: muzzle, to: end, color: color))
-            if let target {
-                add(Models.burst(at: end, color: .white, count: 5, size: 0.008, reach: 0.12))
-                let amount = target.head ? weapon.damage * 3 / 2 : weapon.damage
-                if let drone = target.drone { damageDrone(drone, amount) }
-                if let id = target.player { damage[id, default: 0] += amount }
-            }
-        }
-        for (id, amount) in damage {
+        let dx = Float.random(in: -spread...spread)
+        let dy = Float.random(in: -spread...spread)
+        let dir = normalize(camera.forward + camera.right * dx + camera.up * dy)
+        let target = findTarget(origin: origin, dir: dir)
+        let end = origin + dir * (target?.distance ?? wallDistance(origin, dir) ?? 12)
+        add(Models.tracer(from: muzzle, to: end, color: color))
+        guard let target else { return }
+        add(Models.burst(at: end, color: .white, count: 5, size: 0.008, reach: 0.12))
+        let amount = target.head ? weapon.damage * 3 / 2 : weapon.damage
+        if let drone = target.drone { damageDrone(drone, amount) }
+        if let id = target.player {
             network.send(.hit(target: id, damage: amount))
             hitMarks += 1
             sound.play(.hit)
@@ -390,7 +433,7 @@ final class Game: NSObject, ObservableObject {
         if solo {
             var best: Target?
             for drone in drones {
-                if let d = Geo.raySphere(origin: origin, dir: dir, center: drone.node.simdPosition, radius: 0.19),
+                if let d = Geo.raySphere(origin: origin, dir: dir, center: drone.node.simdPosition, radius: 0.23),
                    d < best?.distance ?? .infinity {
                     best = Target(drone: drone, distance: d)
                 }
@@ -522,7 +565,7 @@ final class Game: NSObject, ObservableObject {
     }
 
     private func damageDrone(_ drone: Drone, _ amount: Int) {
-        guard drone.health > 0 else { return }   // a shotgun blast can land several pellets
+        guard drone.health > 0 else { return }
         drone.health -= amount
         hitMarks += 1
         sound.play(.hit)
@@ -606,6 +649,7 @@ final class Game: NSObject, ObservableObject {
                 respawnIn = Int(Rules.respawnDelay)
                 aiming = false
                 reloading = false
+                swapping = false
                 say("Bị \(players[index].name) hạ gục")
                 network.send(.died(killer: id))
             }

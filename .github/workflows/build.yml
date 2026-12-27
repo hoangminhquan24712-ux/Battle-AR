@@ -14,6 +14,11 @@ jobs:
         run: |
           swiftc Sources/Core.swift Tests/main.swift -o /tmp/rules
           /tmp/rules
+      - name: Test models load in SceneKit
+        run: |
+          mkdir /tmp/model && cp Tests/model.swift /tmp/model/main.swift
+          swiftc /tmp/model/main.swift -o /tmp/model/check
+          /tmp/model/check
       - name: Build unsigned app
         run: |
           set -o pipefail

@@ -2,7 +2,7 @@ import AVFoundation
 
 /// All effects are synthesized at launch, so the app ships no audio files.
 final class Sound {
-    enum Effect: CaseIterable { case pulse, nova, lance, enemy, hit, hurt, reload, empty, boom, pickup }
+    enum Effect: CaseIterable { case rifle, pistol, enemy, hit, hurt, reload, empty, boom, pickup }
 
     private let engine = AVAudioEngine()
     private var players: [AVAudioPlayerNode] = []
@@ -17,9 +17,8 @@ final class Sound {
             engine.connect(node, to: engine.mainMixerNode, format: format)
             players.append(node)
         }
-        buffers[.pulse] = tone(0.13, from: 1500, to: 260, noise: 0.25, volume: 0.45)
-        buffers[.nova] = tone(0.32, from: 420, to: 60, noise: 0.7, volume: 0.7)
-        buffers[.lance] = tone(0.5, from: 2600, to: 90, noise: 0.2, volume: 0.65)
+        buffers[.rifle] = tone(0.13, from: 1500, to: 260, noise: 0.25, volume: 0.45)
+        buffers[.pistol] = tone(0.18, from: 900, to: 110, noise: 0.55, volume: 0.6)
         buffers[.enemy] = tone(0.2, from: 700, to: 320, noise: 0.1, volume: 0.35)
         buffers[.hit] = tone(0.06, from: 2100, to: 2100, noise: 0, volume: 0.4)
         buffers[.hurt] = tone(0.22, from: 190, to: 90, noise: 0.4, volume: 0.8)
