@@ -1,0 +1,32 @@
+name: BattleAR
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  BattleAR:
+    type: application
+    platform: iOS
+    sources: [Sources, Assets.xcassets]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.battlear
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Battle AR
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIRequiredDeviceCapabilities: [arm64, arkit]
+        # The person detector and crosshair assume this exact orientation.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeRight]
+        NSCameraUsageDescription: Battle AR dùng camera để hiển thị trận đấu trong không gian thật.
+        NSLocalNetworkUsageDescription: Battle AR tìm và kết nối người chơi ở gần bạn.
+        NSBonjourServices: [_battlear._tcp, _battlear._udp]

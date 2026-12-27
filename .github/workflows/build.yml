@@ -1,0 +1,34 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test game rules
+        run: |
+          swiftc Sources/Core.swift Tests/main.swift -o /tmp/rules
+          /tmp/rules
+      - name: Build unsigned app
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project BattleAR.xcodeproj -scheme BattleAR -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tail -n 150
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/BattleAR.app Payload/
+          zip -qry BattleAR-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BattleAR-unsigned
+          path: BattleAR-unsigned.ipa
+          if-no-files-found: error
